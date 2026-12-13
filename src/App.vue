@@ -32,10 +32,17 @@
   <div v-if="currentMedia" class="link-media">
     <template v-if="currentMedia.photos.length">
       <h4>🖼️ Zdjęcia w linku: {{ currentMedia.photos.length }}</h4>
-      <div class="link-media-thumbs">
-        <img v-for="p in currentMedia.photos" :key="p.name" :src="p.preview" :alt="p.name" />
+      <div v-if="currentMedia.photos.length > 1" class="link-media-select">
+        <button class="upload-btn" @click="selectPhotos(true)">☑ Zaznacz wszystkie</button>
+        <button class="clear-btn" @click="selectPhotos(false)">☐ Odznacz wszystkie</button>
       </div>
-      <button class="download-btn" @click="saveFiles(currentMedia.photos)">⬇ Pobierz {{ currentMedia.photos.length === 1 ? 'zdjęcie' : `zdjęcia (${currentMedia.photos.length})` }}</button>
+      <div class="link-media-thumbs">
+        <label v-for="p in currentMedia.photos" :key="p.name" class="photo-thumb" :class="{ off: !p.selected }">
+          <input type="checkbox" v-model="p.selected" />
+          <img :src="p.preview" :alt="p.name" />
+        </label>
+      </div>
+      <button class="download-btn" @click="saveFiles(selectedPhotos)" :disabled="!selectedPhotos.length">⬇ Pobierz zaznaczone zdjęcia ({{ selectedPhotos.length }} z {{ currentMedia.photos.length }})</button>
     </template>
     <p v-if="currentMedia.videos.length && currentMedia.photos.length" class="batch-hint">
       W linku jest też wideo — przekonwertuj je poniżej. Przycisk pobierania wyniku zapisze razem z nim zdjęcia.
@@ -152,6 +159,12 @@
             <span v-if="item.status === 'error'" class="batch-item-error" :title="item.errorMsg">{{ item.errorMsg }}</span>
             <button v-if="item.status === 'done'" class="batch-item-dl" @click="downloadBatchItem(item)" title="Pobierz ten plik">⬇</button>
             <button class="batch-item-remove" @click="removeBatchItem(item.id)" :disabled="item.status === 'processing'" title="Usuń z kolejki">✕</button>
+            <div v-if="item.files?.length" class="link-media-thumbs batch-thumbs">
+              <label v-for="p in item.files" :key="p.name" class="photo-thumb" :class="{ off: !p.selected }" title="Zaznaczone zdjęcia zostaną pobrane">
+                <input type="checkbox" v-model="p.selected" />
+                <img :src="p.preview" :alt="p.name" />
+              </label>
+            </div>
           </div>
         </div>
       </div>
@@ -771,7 +784,7 @@
       </div>
     </div>
     <div class="result-actions">
-      <button class="download-btn" @click="downloadResult">⬇ Pobierz {{ outputFormat.toUpperCase() }}{{ currentMedia?.photos.length ? ` + zdjęcia (${currentMedia.photos.length})` : '' }}</button>
+      <button class="download-btn" @click="downloadResult">⬇ Pobierz {{ outputFormat.toUpperCase() }}{{ selectedPhotos.length ? ` + zdjęcia (${selectedPhotos.length})` : '' }}</button>
       <button class="copy-info-btn" @click="copyClipboard">{{ infoCopied ? '✅ Skopiowano!' : '📋 Skopiuj informacje' }}</button>
     </div>
   </div>
@@ -2084,6 +2097,11 @@ const linkMedia = ref(null);
 const currentMedia = computed(() => (linkMedia.value?.url === videoUrl.value.trim() ? linkMedia.value : null));
 const isPhotoOnlyLink = computed(() => !!currentMedia.value?.photos.length && !currentMedia.value.videos.length);
 
+const selectedPhotos = computed(() => currentMedia.value?.photos.filter(p => p.selected) || []);
+function selectPhotos(selected) {
+  currentMedia.value?.photos.forEach(p => { p.selected = selected; });
+}
+
 function isDirectPhotoUrl(url) {
   return /^https?:\/\/pbs\.twimg\.com\/media\//i.test(url) || /^https?:\/\/[^?#]+\.(jpe?g|png)([?#]|$)/i.test(url);
 }
@@ -2098,7 +2116,7 @@ async function downloadPhoto(url, index) {
   if (!blob.type.startsWith('image/')) throw new Error('Link nie zwrócił zdjęcia.');
   const ext = blob.type.split('/')[1].replace('jpeg', 'jpg');
   const base = new URL(url).pathname.split('/').pop().replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
-  return { blob, name: `temp_file${base}_${index + 1}.${ext}`, preview: URL.createObjectURL(blob) };
+  return { blob, name: `temp_file${base}_${index + 1}.${ext}`, preview: URL.createObjectURL(blob), selected: true };
 }
 
 // Dlaczego ostatnio nie udało się odczytać listy mediów (pokazywane, gdy zawiedzie też pobieranie wideo).
@@ -2125,7 +2143,9 @@ async function inspectLink(url) {
 // Zwraca dane filmu albo null, gdy w linku są same zdjęcia.
 async function loadLink(url) {
   const trimmed = url.trim();
-  linkMedia.value?.photos.forEach(p => URL.revokeObjectURL(p.preview));
+  // Miniatur używanych jeszcze przez kolejkę wsadową nie zwalniamy.
+  const queued = new Set(batchItems.value.flatMap(i => (i.files || []).map(p => p.preview)));
+  linkMedia.value?.photos.forEach(p => { if (!queued.has(p.preview)) URL.revokeObjectURL(p.preview); });
   linkMedia.value = null;
   const media = await inspectLink(trimmed);
   linkMedia.value = media;
@@ -2737,8 +2757,8 @@ function downloadResult() {
   link.href = URL.createObjectURL(resultBlob.value);
   link.download = buildDownloadName();
   link.click();
-  const photos = currentMedia.value?.photos;
-  if (photos?.length) setTimeout(() => saveFiles(photos), 400);
+  const photos = selectedPhotos.value;
+  if (photos.length) setTimeout(() => saveFiles(photos), 400);
 }
 
 // =====================================================================
@@ -3220,7 +3240,7 @@ function retryFailedBatchItems() {
 // Wszystkie pliki pozycji: przekonwertowane wideo i/lub zdjęcia w oryginale.
 function batchItemFiles(item) {
   const converted = item.resultBlob ? [{ blob: item.resultBlob, name: item.resultName || `output.${outputFormat.value}` }] : [];
-  return [...converted, ...(item.files || [])];
+  return [...converted, ...(item.files || []).filter(p => p.selected)];
 }
 
 function downloadBatchItem(item) {
@@ -3513,6 +3533,7 @@ watch(useOriginalWidth, async (enabled) => {
   font-size: 0.85rem;
   box-sizing: border-box;
   max-width: 100%;
+  flex-wrap: wrap;
 }
 .batch-item:last-child { border-bottom: none; }
 
@@ -4152,7 +4173,12 @@ watch(useOriginalWidth, async (enabled) => {
 /* ===== ZDJĘCIA Z LINKU ===== */
 .link-media { margin-bottom: 1.25rem; }
 .link-media-thumbs { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0; }
-.link-media-thumbs img { width: 96px; height: 96px; object-fit: cover; border-radius: 8px; }
+.link-media-select { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.photo-thumb { position: relative; display: block; cursor: pointer; line-height: 0; }
+.link-media-thumbs .photo-thumb img { width: 96px; height: 96px; object-fit: cover; border-radius: 8px; border: 3px solid #1da1f2; box-sizing: border-box; }
+.link-media-thumbs .photo-thumb.off img { border-color: transparent; opacity: 0.4; }
+.photo-thumb input { position: absolute; top: 6px; left: 6px; z-index: 1; width: 20px; height: 20px; margin: 0; cursor: pointer; }
+.batch-thumbs { flex-basis: 100%; }
 
 /* ===== META ===== */
 .original-meta {
