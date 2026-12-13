@@ -9,11 +9,11 @@
     <span class="theme-icon">{{ isDarkMode ? '☀️' : '🌙' }}</span>
     <span class="theme-label">{{ isDarkMode ? 'Tryb Jasny' : 'Tryb Ciemny' }}</span>
   </button>
-  <h1>🎬 Konwerter wideo i obrazów</h1>
-  <p class="subtitle">Wklej link do X.com, TikTok, MP4 lub wgraj wideo, GIF, WebP albo zdjęcie</p>
+  <h1>🎬 MP4 / WebP → WebP / GIF</h1>
+  <p class="subtitle">Wklej link do X.com, TikTok, MP4 lub wgraj plik MP4 / animowany WebP</p>
 
   <div class="input-group">
-    <label>Źródło (link lub plik wideo / obrazu):</label>
+    <label>Wideo (Link lub plik MP4 / WebP):</label>
     <div class="input-row">
       <input type="text" v-model="videoUrl" placeholder="Wklej link do wideo..." :disabled="isConverting || isBatchRunning" />
       <button class="clear-btn" @click="videoUrl = ''" :disabled="isConverting || !videoUrl || isBatchRunning">Wyczyść</button>
@@ -22,10 +22,28 @@
       <button class="fetch-btn" @click="fetchAndSetDuration" :disabled="isConverting || !videoUrl || isFetching || isBatchRunning">
         {{ isFetching ? 'Pobieranie…' : '⬇ Pobierz z linku' }}
       </button>
-      <input type="file" ref="fileInput" accept="video/*,image/*,.tif,.tiff" style="display:none" @change="handleFileUpload" />
+      <input type="file" ref="fileInput" accept="video/mp4,video/x-m4v,video/*,image/webp,image/gif" style="display:none" @change="handleFileUpload" />
       <input type="file" ref="imageFileInput" accept="image/*" style="display:none" @change="handleImageFileUpload" />
       <button class="upload-btn" @click="$refs.fileInput.click()" :disabled="isConverting || isFetching || isBatchRunning">📁 Wgraj z dysku</button>
     </div>
+  </div>
+
+  <!-- ===== ZDJĘCIA Z LINKU (pobierane w oryginale, bez konwersji) ===== -->
+  <div v-if="currentMedia" class="link-media">
+    <template v-if="currentMedia.photos.length">
+      <h4>🖼️ Zdjęcia w linku: {{ currentMedia.photos.length }}</h4>
+      <div class="link-media-thumbs">
+        <img v-for="p in currentMedia.photos" :key="p.name" :src="p.preview" :alt="p.name" />
+      </div>
+      <button class="download-btn" @click="saveFiles(currentMedia.photos)">⬇ Pobierz {{ currentMedia.photos.length === 1 ? 'zdjęcie' : `zdjęcia (${currentMedia.photos.length})` }}</button>
+    </template>
+    <p v-if="currentMedia.videos.length && currentMedia.photos.length" class="batch-hint">
+      W linku jest też wideo — przekonwertuj je poniżej. Przycisk pobierania wyniku zapisze razem z nim zdjęcia.
+    </p>
+    <template v-if="currentMedia.videos.length > 1">
+      <p class="batch-hint">Filmów w linku: {{ currentMedia.videos.length }}. Poniżej przetwarzany jest pierwszy.</p>
+      <button class="upload-btn" @click="queueExtraVideos" :disabled="isBatchRunning">➕ Dodaj pozostałe filmy do kolejki</button>
+    </template>
   </div>
 
   <!-- ===== HISTORIA LINKÓW (ostatnie 20, zapisywana w przeglądarce) ===== -->
@@ -91,7 +109,7 @@
           📄 Wczytaj linki z pliku JSON
         </button>
 
-        <input type="file" ref="batchFileInput" multiple accept="video/*,image/*,.tif,.tiff" style="display:none" @change="handleBatchFilesUpload" />
+        <input type="file" ref="batchFileInput" multiple accept="video/mp4,video/x-m4v,video/*,image/webp,image/gif" style="display:none" @change="handleBatchFilesUpload" />
         <button class="upload-btn" @click="$refs.batchFileInput.click()" :disabled="isBatchRunning || isConverting">
           📁 Wybierz wiele plików z dysku
         </button>
@@ -108,7 +126,7 @@
         </label>
         <label class="checkbox-label">
           <input type="checkbox" v-model="batchIncludePhotos" :disabled="isBatchRunning" />
-          Dołącz też zdjęcia (photo) z JSON
+          Dołącz też zdjęcia (photo) z JSON — pobierane w oryginale, bez konwersji
         </label>
         <label class="checkbox-label">
           <input type="checkbox" v-model="batchDownloadAsZip" :disabled="isDownloadingBatch" />
@@ -238,7 +256,7 @@
         <button class="num-btn" @click="quality = Math.min(100, quality + 5)" :disabled="isConverting || quality >= 100">+5</button>
       </div>
     </div>
-    <div v-if="!isStillOutput" class="param-field size-estimate">
+    <div class="param-field size-estimate">
       <label>📏 Prognozowany rozmiar {{ outputFormat.toUpperCase() }}:</label>
       <div class="estimate-display">
         <span class="estimate-value">{{ estimatedSize !== null ? formatFileSize(estimatedSize) : '—' }}</span>
@@ -246,7 +264,7 @@
       </div>
       <p v-if="sizeConfidence" class="estimate-confidence">Dokładność: ok. {{ Math.round(sizeConfidence * 100) }}%</p>
     </div>
-    <div v-if="!isStillOutput" class="param-field size-limit">
+    <div class="param-field size-limit">
       <label>
         <input type="checkbox" v-model="limitSizeEnabled" :disabled="isConverting" />
         Ogranicz rozmiar maksymalny
@@ -271,20 +289,11 @@
       <button class="format-btn" :class="{ active: outputFormat === 'gif' }" @click="outputFormat = 'gif'" :disabled="isConverting">
         <span class="format-icon">🎞️</span><span>GIF</span>
       </button>
-      <button class="format-btn" :class="{ active: outputFormat === 'mp4' }" @click="outputFormat = 'mp4'" :disabled="isConverting || isStillInput">
+      <button class="format-btn" :class="{ active: outputFormat === 'mp4' }" @click="outputFormat = 'mp4'" :disabled="isConverting">
         <span class="format-icon">🎬</span><span>MP4</span>
-      </button>
-      <button v-for="fmt in IMAGE_FORMATS" :key="fmt" class="format-btn" :class="{ active: outputFormat === fmt }" @click="outputFormat = fmt" :disabled="isConverting">
-        <span class="format-icon">📷</span><span>{{ fmt.toUpperCase() }}</span>
       </button>
     </div>
   </div>
-
-  <p v-if="isImageOutput" class="format-hint">
-    Format graficzny zapisuje jeden obraz. Z wideo / GIF / animowanego WebP brana jest klatka z „Czasu startu”
-    (w trybie wsadowym: pierwsza klatka, chyba że odznaczysz „Użyj pełnej długości”).
-    FPS, „Czas końca” i limit rozmiaru są pomijane, a „Jakość” działa dla JPG / JPEG.
-  </p>
 
   <!-- Metadane źródła -->
   <div v-if="originalWidth" class="original-meta">
@@ -293,8 +302,8 @@
       <div><span>Format:</span> {{ inputExt.toUpperCase() }}</div>
       <div><span>Rozmiar:</span> {{ formatFileSize(originalSize) }}</div>
       <div><span>Wymiary:</span> {{ originalWidth }}×{{ originalHeight }} px</div>
-      <div v-if="!isStillInput"><span>FPS:</span> {{ originalFps }}</div>
-      <div v-if="!isStillInput"><span>Czas trwania:</span> {{ originalDuration?.toFixed(2) }} s</div>
+      <div><span>FPS:</span> {{ originalFps }}</div>
+      <div><span>Czas trwania:</span> {{ originalDuration?.toFixed(2) }} s</div>
     </div>
   </div>
 
@@ -646,7 +655,7 @@
     </div>
   </div>
 
-  <button class="convert-btn" @click="convert" :disabled="isConverting || !videoUrl || isBatchRunning">
+  <button class="convert-btn" @click="convert" :disabled="isConverting || !videoUrl || isBatchRunning || isPhotoOnlyLink">
     {{ isConverting ? 'Konwertowanie…' : (inputExt === 'webp' ? 'Zastosuj zmiany i wygeneruj ' + outputFormat.toUpperCase() : 'Konwertuj do ' + outputFormat.toUpperCase()) }}
   </button>
 
@@ -735,8 +744,8 @@
   <!-- ===== WYNIK KONWERSJI ===== -->
   <div v-if="resultUrl" class="result-area">
     <h3>Wynik:</h3>
-    <video v-if="resultFormat === 'mp4'" :src="resultUrl" controls playsinline></video>
-    <img v-else :src="resultPreviewUrl || resultUrl" :alt="'Wynikowy ' + resultFormat.toUpperCase()" />
+    <video v-if="outputFormat === 'mp4'" :src="resultUrl" controls playsinline></video>
+    <img v-else :src="resultUrl" :alt="'Wynikowy ' + outputFormat.toUpperCase()" />
     <div class="result-meta-row">
       <div class="result-meta-box">
         <h4>📁 Źródło</h4>
@@ -744,25 +753,25 @@
           <div><span>Format:</span> {{ inputExt.toUpperCase() }}</div>
           <div><span>Rozmiar:</span> {{ formatFileSize(originalSize) }}</div>
           <div><span>Wymiary:</span> {{ originalWidth }}×{{ originalHeight }} px</div>
-          <div v-if="!isStillInput"><span>FPS:</span> {{ originalFps }}</div>
-          <div v-if="!isStillInput"><span>Czas trwania:</span> {{ originalDuration?.toFixed(2) }} s</div>
+          <div><span>FPS:</span> {{ originalFps }}</div>
+          <div><span>Czas trwania:</span> {{ originalDuration?.toFixed(2) }} s</div>
           <div><span>% Kompresji:</span> 0%</div>
         </div>
       </div>
       <div class="result-meta-box">
         <h4>🎞️ Konwersja</h4>
         <div class="meta-grid">
-          <div><span>Format:</span> {{ resultFormat.toUpperCase() }}</div>
+          <div><span>Format:</span> {{ outputFormat.toUpperCase() }}</div>
           <div><span>Rozmiar:</span> {{ formatFileSize(resultBlob?.size || 0) }}</div>
           <div><span>Wymiary:</span> {{ resultWidth }}×{{ resultHeight }} px</div>
-          <div v-if="resultDuration"><span>FPS:</span> {{ fps }}</div>
-          <div v-if="resultDuration"><span>Czas trwania:</span> {{ resultDuration.toFixed(2) }} s</div>
+          <div><span>FPS:</span> {{ fps }}</div>
+          <div><span>Czas trwania:</span> {{ resultDuration?.toFixed(2) }} s</div>
           <div><span>% Kompresji:</span> {{ 100 - quality }}%</div>
         </div>
       </div>
     </div>
     <div class="result-actions">
-      <button class="download-btn" @click="downloadResult">⬇ Pobierz {{ resultFormat.toUpperCase() }}</button>
+      <button class="download-btn" @click="downloadResult">⬇ Pobierz {{ outputFormat.toUpperCase() }}{{ currentMedia?.photos.length ? ` + zdjęcia (${currentMedia.photos.length})` : '' }}</button>
       <button class="copy-info-btn" @click="copyClipboard">{{ infoCopied ? '✅ Skopiowano!' : '📋 Skopiuj informacje' }}</button>
     </div>
   </div>
@@ -779,6 +788,7 @@ import { ref, computed, onMounted, watch, nextTick } from 'vue';
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { fetchFile, toBlobURL } from '@ffmpeg/util';
 import JSZip from 'jszip';
+import { extractTweetId } from './xVideoFetcher.js';
 
 // ---- Stan aplikacji ----
 const videoUrl   = ref('');
@@ -842,29 +852,6 @@ const sizeEstimationCorrection = ref({ gif: 1.0, webp: 1.0, mp4: 1.0 });
 const cachedFileData = ref(null);
 const cachedUrl      = ref('');
 const inputExt = ref('mp4');
-const isStillInput = ref(false); // źródło to pojedynczy obraz (nie wideo / animacja)
-const resultFormat = ref('webp'); // format faktycznie wygenerowanego pliku
-const resultPreviewUrl = ref(null); // podgląd PNG dla formatów, których przeglądarka nie wyświetla (TIFF)
-
-// Formaty graficzne (jeden obraz). JPG i JPEG to te same dane — różni się tylko rozszerzenie.
-const IMAGE_FORMATS = ['jpg', 'jpeg', 'png', 'bmp', 'tiff'];
-const isImageOutput = computed(() => IMAGE_FORMATS.includes(outputFormat.value));
-// Brak animacji w wyniku: format graficzny albo źródło będące zdjęciem.
-const isStillOutput = computed(() => isImageOutput.value || isStillInput.value);
-
-// Zdjęcia zwykle chcemy zachować w pełnym rozmiarze, więc przy wyborze formatu graficznego
-// włączamy "Oryginalny rozmiar" (można odznaczyć), a po powrocie przywracamy poprzednie ustawienia.
-let sizeBeforeImageFormat = null;
-watch(isImageOutput, (isImage) => {
-  if (isImage) {
-    sizeBeforeImageFormat = { useOriginal: useOriginalWidth.value, width: width.value };
-    useOriginalWidth.value = true;
-  } else if (sizeBeforeImageFormat) {
-    useOriginalWidth.value = sizeBeforeImageFormat.useOriginal;
-    width.value = sizeBeforeImageFormat.width;
-    sizeBeforeImageFormat = null;
-  }
-}, { flush: 'sync' });
 const originalSize     = ref(null);
 const originalWidth    = ref(null);
 const originalHeight   = ref(null);
@@ -1769,7 +1756,7 @@ function resetConversionState() {
   if (resultUrl.value) { URL.revokeObjectURL(resultUrl.value); resultUrl.value = null; resultBlob.value = null; }
   clearPreview();
   estimatedSize.value = null; sizeConfidence.value = null;
-  inputExt.value = 'mp4'; isStillInput.value = false;
+  inputExt.value = 'mp4';
   originalSize.value = null; originalWidth.value = null; originalHeight.value = null;
   originalFps.value = null; originalDuration.value = null;
   resultWidth.value = 0; resultHeight.value = 0; resultDuration.value = 0;
@@ -1787,12 +1774,24 @@ async function handleFileUpload(event) {
     const arrayBuffer = await file.arrayBuffer();
     const fileData = new Uint8Array(arrayBuffer);
     cachedFileData.value = fileData; cachedUrl.value = file.name;
-    const metadata = await readSourceInfo(fileData);
+    const isWebP = file.name.toLowerCase().endsWith('.webp') || file.type === 'image/webp';
+    const isGIF  = file.name.toLowerCase().endsWith('.gif')  || file.type === 'image/gif';
+    inputExt.value = isWebP ? 'webp' : isGIF ? 'gif' : 'mp4';
+    let metadata;
+    if (isWebP) {
+      metadata = parseWebPMetadata(fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset+fileData.byteLength));
+      if (!metadata) throw new Error('Nie udało się odczytać metadanych WebP.');
+    } else {
+      // GIF i MP4 — ffmpeg odczytuje metadane z obu formatów bezpośrednio
+      metadata = await getVideoMetadata(fileData, inputExt.value);
+    }
     originalSize.value = file.size; originalWidth.value = metadata.width; originalHeight.value = metadata.height;
-    originalDuration.value = metadata.duration; originalFps.value = metadata.fps;
+    originalDuration.value = metadata.duration;
+    originalFps.value = isWebP
+      ? (metadata.duration > 0 ? Math.round((metadata.frameCount/metadata.duration)*10)/10 : metadata.frameCount)
+      : metadata.fps;
     if (metadata.duration) endTime.value = metadata.duration;
     if (useOriginalWidth.value && metadata.width) width.value = metadata.width;
-    if (isStillInput.value && outputFormat.value === 'mp4') outputFormat.value = 'png';
   } catch(e) { error.value = `Błąd ładowania pliku: ${e.message}`; }
   finally { isFetching.value = false; event.target.value = ''; }
 }
@@ -1836,167 +1835,10 @@ function buildVfFilter() {
   return parts.join(',');
 }
 
-const MIME_TYPES = {
-  gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4',
-  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', bmp: 'image/bmp', tiff: 'image/tiff', avif: 'image/avif',
-};
 function mimeForFormat(fmt) {
-  return MIME_TYPES[fmt] || 'video/mp4';
-}
-
-// ---- ŹRÓDŁO: ROZPOZNAWANIE TYPU ----
-// Po zawartości pliku, nie po nazwie — linki do zdjęć często nie mają rozszerzenia.
-function detectSourceType(data) {
-  const ascii = (from, to) => String.fromCharCode(...data.slice(from, to));
-  if (data[0] === 0xFF && data[1] === 0xD8 && data[2] === 0xFF) return 'jpg';
-  if (data[0] === 0x89 && ascii(1, 4) === 'PNG') return 'png';
-  if (ascii(0, 4) === 'GIF8') return 'gif';
-  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'webp';
-  if (ascii(0, 2) === 'BM') return 'bmp';
-  if (ascii(0, 4) === 'II*\0' || ascii(0, 4) === 'MM\0*') return 'tiff';
-  if (ascii(4, 8) === 'ftyp' && /^avi[fs]$/.test(ascii(8, 12))) return 'avif';
-  return 'mp4';
-}
-
-// Ustawia inputExt / isStillInput i zwraca metadane źródła.
-async function readSourceInfo(fileData) {
-  const type = detectSourceType(fileData);
-  const webp = type === 'webp'
-    ? parseWebPMetadata(fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset + fileData.byteLength))
-    : null;
-  if (type === 'webp' && !webp) throw new Error('Nie udało się odczytać metadanych WebP.');
-  inputExt.value = type;
-  isStillInput.value = ['jpg', 'png', 'bmp', 'tiff', 'avif'].includes(type) || (type === 'webp' && !webp.hasAnimation);
-
-  if (isStillInput.value) {
-    const bitmap = await decodeStillImage(fileData, type);
-    const info = { width: bitmap.width, height: bitmap.height, duration: null, fps: null };
-    bitmap.close();
-    return info;
-  }
-  if (webp) {
-    const fpsv = webp.duration > 0 ? Math.round((webp.frameCount / webp.duration) * 10) / 10 : webp.frameCount;
-    return { width: webp.width, height: webp.height, duration: webp.duration, fps: fpsv };
-  }
-  return getVideoMetadata(fileData, type);
-}
-
-async function decodeStillImage(fileData, type) {
-  if (type !== 'tiff') {
-    return createImageBitmap(new Blob([fileData], { type: mimeForFormat(type) }));
-  }
-  // Przeglądarki nie dekodują TIFF — robi to FFmpeg.
-  return createImageBitmap(await ffmpegConvert(fileData, 'tiff', 'png'));
-}
-
-// Konwersja pojedynczego obrazu przez FFmpeg (bajty wejściowe → Blob w formacie outExt).
-async function ffmpegConvert(bytes, inExt, outExt, args = []) {
-  const inFile = `input.${inExt}`, outFile = `output.${outExt}`;
-  await ffmpeg.writeFile(inFile, new Uint8Array(bytes.slice().buffer));
-  try {
-    await ffmpeg.exec(['-i', inFile, ...args, '-frames:v', '1', outFile]);
-    const data = await ffmpeg.readFile(outFile);
-    return new Blob([data.buffer], { type: mimeForFormat(outExt) });
-  } finally {
-    for (const f of [inFile, outFile]) { try { await ffmpeg.deleteFile(f); } catch (e) {} }
-  }
-}
-
-// Pobiera obraz źródłowy: samo zdjęcie albo klatkę z wideo / animacji w chwili "Czas startu".
-async function grabSourceBitmap(fileData) {
-  const type = inputExt.value;
-  if (isStillInput.value) return decodeStillImage(fileData, type);
-
-  if (type === 'webp') {
-    if (typeof ImageDecoder === 'undefined') throw new Error('Edycja plików WebP wymaga przeglądarki z ImageDecoder (Chrome/Edge).');
-    const decoder = new ImageDecoder({ data: fileData, type: 'image/webp' });
-    await decoder.tracks.ready;
-    await decoder.completed;
-    const count = decoder.tracks.selectedTrack.frameCount;
-    const srcFps = originalDuration.value > 0 ? count / originalDuration.value : 0;
-    const index = Math.min(count - 1, Math.max(0, Math.floor(startTime.value * srcFps)));
-    const { image } = await decoder.decode({ frameIndex: index });
-    const bitmap = await createImageBitmap(image);
-    image.close(); decoder.close();
-    return bitmap;
-  }
-
-  const inFile = `input.${type}`;
-  await ffmpeg.writeFile(inFile, new Uint8Array(fileData.slice().buffer));
-  try {
-    await ffmpeg.exec(['-i', inFile, '-ss', String(startTime.value), '-frames:v', '1', 'frame_still.png']);
-    let data;
-    try { data = await ffmpeg.readFile('frame_still.png'); }
-    catch (e) { throw new Error('Nie udało się pobrać klatki — sprawdź, czy „Czas startu” mieści się w długości pliku.'); }
-    return createImageBitmap(new Blob([data.buffer], { type: 'image/png' }));
-  } finally {
-    for (const f of [inFile, 'frame_still.png']) { try { await ffmpeg.deleteFile(f); } catch (e) {} }
-  }
-}
-
-// Generuje wynik bez animacji (z kadrowaniem, odbiciem, obrotem i nakładkami).
-async function renderStill(fileData) {
-  const fmt = outputFormat.value;
-  if (fmt === 'mp4') throw new Error('Ze zdjęcia nie można zrobić MP4 — wybierz format graficzny, WebP lub GIF.');
-
-  const bitmap = await grabSourceBitmap(fileData);
-  const cl = cropEnabled.value ? (cropLeft.value || 0) : 0;
-  const cr = cropEnabled.value ? (cropRight.value || 0) : 0;
-  const ct = cropEnabled.value ? (cropTop.value || 0) : 0;
-  const cb = cropEnabled.value ? (cropBottom.value || 0) : 0;
-  const cropW = Math.max(1, bitmap.width - cl - cr);
-  const cropH = Math.max(1, bitmap.height - ct - cb);
-  const sideways = rotate90.value === 90 || rotate90.value === 270;
-  const baseW = sideways ? cropH : cropW;
-  const baseH = sideways ? cropW : cropH;
-  const outW = useOriginalWidth.value ? baseW : width.value;
-  const outH = Math.max(1, Math.round(outW * baseH / baseW));
-
-  const canvas = document.createElement('canvas');
-  canvas.width = outW; canvas.height = outH;
-  const ctx = canvas.getContext('2d');
-  // JPG i BMP nie mają przezroczystości — bez białego tła wyszłaby czarna.
-  if (['jpg', 'jpeg', 'bmp'].includes(fmt)) { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, outW, outH); }
-  ctx.imageSmoothingQuality = 'high';
-  ctx.save();
-  ctx.translate(outW / 2, outH / 2);
-  ctx.rotate((rotate90.value * Math.PI) / 180);
-  ctx.scale(flipHorizontal.value ? -1 : 1, flipVertical.value ? -1 : 1);
-  const drawW = sideways ? outH : outW;
-  const drawH = sideways ? outW : outH;
-  ctx.drawImage(bitmap, cl, ct, cropW, cropH, -drawW / 2, -drawH / 2, drawW, drawH);
-  ctx.restore();
-  bitmap.close();
-  await preloadOverlayImages();
-  drawOverlaysOnCanvas(ctx, outW, outH);
-
-  const toBlob = (mime, q) => new Promise((resolve, reject) =>
-    canvas.toBlob(b => b ? resolve(b) : reject(new Error(`Nie udało się zapisać obrazu ${outW}×${outH} px — spróbuj mniejszej szerokości.`)), mime, q));
-
-  let blob;
-  if (fmt === 'jpg' || fmt === 'jpeg') {
-    blob = await toBlob('image/jpeg', Math.max(0.01, quality.value / 100));
-  } else {
-    const png = await toBlob('image/png');
-    if (fmt === 'png') blob = png;
-    else {
-      const gifMaxColors = Math.max(2, Math.min(256, Math.round(quality.value * 2.56)));
-      const args = {
-        bmp: ['-pix_fmt', 'bgr24'],
-        tiff: ['-pix_fmt', 'rgba', '-compression_algo', 'lzw'],
-        webp: ['-c:v', 'libwebp', '-q:v', String(quality.value)],
-        gif: ['-vf', `split[s0][s1];[s0]palettegen=max_colors=${gifMaxColors}[p];[s1][p]paletteuse=dither=bayer`],
-      }[fmt];
-      blob = await ffmpegConvert(new Uint8Array(await png.arrayBuffer()), 'png', fmt, args);
-      if (fmt === 'tiff') resultPreviewUrl.value = URL.createObjectURL(png);
-    }
-  }
-
-  resultWidth.value = outW;
-  resultHeight.value = outH;
-  resultDuration.value = 0;
-  resultBlob.value = blob;
-  resultUrl.value = URL.createObjectURL(blob);
+  if (fmt === 'gif') return 'image/gif';
+  if (fmt === 'webp') return 'image/webp';
+  return 'video/mp4';
 }
 
 // Mapuje suwak Jakość (0-100, wyżej = lepiej) na CRF h264 (0-51, niżej = lepiej).
@@ -2236,6 +2078,88 @@ watch(clipboardText, (newText) => {
   } catch (e) {}
 });
 
+// ---- ZAWARTOŚĆ LINKU ----
+// { url, photos: [{ blob, name, preview }], videos: [adres mp4] } dla ostatnio sprawdzonego linku.
+const linkMedia = ref(null);
+const currentMedia = computed(() => (linkMedia.value?.url === videoUrl.value.trim() ? linkMedia.value : null));
+const isPhotoOnlyLink = computed(() => !!currentMedia.value?.photos.length && !currentMedia.value.videos.length);
+
+function isDirectPhotoUrl(url) {
+  return /^https?:\/\/pbs\.twimg\.com\/media\//i.test(url) || /^https?:\/\/[^?#]+\.(jpe?g|png)([?#]|$)/i.test(url);
+}
+
+async function downloadPhoto(url, index) {
+  let res = await fetch(url).catch(() => null);
+  if (!res?.ok && url.startsWith('https://pbs.twimg.com/')) {
+    res = await fetch(`/api/download?url=${encodeURIComponent(url)}&photo=true`).catch(() => null);
+  }
+  if (!res?.ok) throw new Error('Nie udało się pobrać zdjęcia z tego linku.');
+  const blob = await res.blob();
+  if (!blob.type.startsWith('image/')) throw new Error('Link nie zwrócił zdjęcia.');
+  const ext = blob.type.split('/')[1].replace('jpeg', 'jpg');
+  const base = new URL(url).pathname.split('/').pop().replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+  return { blob, name: `temp_file${base}_${index + 1}.${ext}`, preview: URL.createObjectURL(blob) };
+}
+
+// Sprawdza, co kryje się w linku. null = zwykły link do wideo (dotychczasowa obsługa).
+async function inspectLink(url) {
+  let items = null;
+  if (isDirectPhotoUrl(url)) {
+    items = [{ type: 'photo', url }];
+  } else if (extractTweetId(url)) {
+    const res = await fetch(`/api/download?url=${encodeURIComponent(url)}&info=true`).catch(() => null);
+    if (res?.ok) items = (await res.json().catch(() => null))?.media || null;
+  }
+  if (!items?.length) return null;
+  const photos = await Promise.all(items.filter(i => i.type === 'photo').map((i, n) => downloadPhoto(i.url, n)));
+  return { url, photos, videos: items.filter(i => i.type === 'video').map(i => i.url) };
+}
+
+// Sprawdza link i od razu pobiera pierwszy film, zapamiętując go pod adresem posta.
+// Zwraca dane filmu albo null, gdy w linku są same zdjęcia.
+async function loadLink(url) {
+  const trimmed = url.trim();
+  linkMedia.value?.photos.forEach(p => URL.revokeObjectURL(p.preview));
+  linkMedia.value = null;
+  const media = await inspectLink(trimmed);
+  linkMedia.value = media;
+  if (media && !media.videos.length) return null;
+  const fileData = await fetchVideo(media ? media.videos[0] : trimmed);
+  cachedUrl.value = trimmed;
+  return fileData;
+}
+
+function saveFile({ blob, name }) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+// Kilka plików = kilka osobnych pobrań, z krótką przerwą, żeby przeglądarka żadnego nie zgubiła.
+async function saveFiles(files) {
+  for (let i = 0; i < files.length; i++) {
+    saveFile(files[i]);
+    if (i < files.length - 1) await new Promise(resolve => setTimeout(resolve, 400));
+  }
+}
+
+function newUrlItem(source, label) {
+  return { id: genBatchId(), kind: 'url', source, label, status: 'pending', errorMsg: '', resultBlob: null, resultName: '', files: [] };
+}
+
+function queueExtraVideos() {
+  const queued = new Set(batchItems.value.map(i => i.source));
+  const added = currentMedia.value.videos.slice(1)
+    .filter(u => !queued.has(u))
+    .map((u, n) => newUrlItem(u, `Film ${n + 2} z posta 🎬`));
+  batchItems.value = [...batchItems.value, ...added];
+  batchPanelOpen.value = true;
+}
+
 // ---- FETCH VIDEO ----
 async function fetchVideo(url) {
   const trimmed = url.trim();
@@ -2287,32 +2211,29 @@ async function fetchAndSetDuration() {
   resetConversionState();
   isFetching.value = true; error.value = '';
   try {
-    const fileData = await fetchVideo(videoUrl.value);
-    const metadata = await readSourceInfo(fileData);
+    const fileData = await loadLink(videoUrl.value);
+    if (!fileData) { recordLink(videoUrl.value); return; } // same zdjęcia — nic do konwersji
+    const url = videoUrl.value.trim().toLowerCase();
+    inputExt.value = url.endsWith('.webp') ? 'webp' : url.endsWith('.gif') ? 'gif' : 'mp4';
+    const metadata = await getVideoMetadata(fileData, inputExt.value);
     originalSize.value = fileData.length; originalWidth.value = metadata.width;
     originalHeight.value = metadata.height; originalDuration.value = metadata.duration;
-    originalFps.value = metadata.fps;
+    if (inputExt.value === 'webp') {
+      const meta = parseWebPMetadata(fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset+fileData.byteLength));
+      originalFps.value = (meta && meta.duration >0) ? Math.round((meta.frameCount/meta.duration)*10)/10 : (meta ? meta.frameCount : null);
+    } else { originalFps.value = metadata.fps; }
     if (metadata.duration) endTime.value = metadata.duration;
     if (useOriginalWidth.value && metadata.width) width.value = metadata.width;
-    if (isStillInput.value && outputFormat.value === 'mp4') outputFormat.value = 'png';
   } catch(e) { error.value = `Błąd pobierania: ${e.message}`; }
   finally { isFetching.value = false; }
 }
 
 // ---- PREVIEW FRAME ----
 async function loadPreviewFrame() {
-  if (!videoUrl.value.trim() || !ffmpeg) return;
+  if (!videoUrl.value.trim() || !ffmpeg || isPhotoOnlyLink.value) return;
   isLoadingPreview.value = true; error.value = '';
   try {
     const fileData = await fetchVideo(videoUrl.value);
-    if (isStillInput.value) {
-      const blob = inputExt.value === 'tiff'
-        ? await ffmpegConvert(fileData, 'tiff', 'png')
-        : new Blob([fileData], { type: mimeForFormat(inputExt.value) });
-      clearPreview();
-      previewFrame.value = URL.createObjectURL(blob);
-      return;
-    }
     if (inputExt.value === 'webp') {
       const meta = parseWebPMetadata(fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset+fileData.byteLength));
       if (meta) { previewNaturalWidth.value = meta.width; previewNaturalHeight.value = meta.height; }
@@ -2324,7 +2245,7 @@ async function loadPreviewFrame() {
     }
     await ffmpeg.writeFile(`preview_in.${inputExt.value === 'gif' ? 'gif' : 'mp4'}`, new Uint8Array(fileData.slice().buffer));
     const previewInFile = `preview_in.${inputExt.value === 'gif' ? 'gif' : 'mp4'}`;
-    const frameTime = isImageOutput.value ? startTime.value : startTime.value + (endTime.value - startTime.value) * 0.3;
+    const frameTime = startTime.value + (endTime.value - startTime.value) * 0.3;
     await ffmpeg.exec(['-i',previewInFile,'-ss',frameTime.toFixed(2),'-vframes','1','-c:v','png','-f','image2pipe','preview_frame.png']);
     const frameData = await ffmpeg.readFile('preview_frame.png');
     const blob = new Blob([frameData.buffer], { type: 'image/png' });
@@ -2630,10 +2551,6 @@ async function convertViaCanvas(fileData, srcExt) {
 }
 
 async function performEncode(fileData) {
-  if (resultPreviewUrl.value) { URL.revokeObjectURL(resultPreviewUrl.value); resultPreviewUrl.value = null; }
-  resultFormat.value = outputFormat.value;
-  if (isStillOutput.value) { await renderStill(fileData); return; }
-
   const hasCrop = cropEnabled.value && (cropLeft.value+cropRight.value+cropTop.value+cropBottom.value > 0);
   const hasFlip = flipHorizontal.value || flipVertical.value || rotate90.value !== 0;
   const hasOverlays = overlays.value.some(item =>
@@ -2686,13 +2603,18 @@ async function convert() {
   conversionStage.value = '';
 
   try {
+    // "Konwertuj" bez wcześniejszego "Pobierz z linku" — najpierw sprawdzamy zawartość linku.
+    if (cachedUrl.value !== videoUrl.value.trim() && /^https?:/i.test(videoUrl.value.trim())) {
+      conversionStage.value = 'Sprawdzam zawartość linku...';
+      if (!(await loadLink(videoUrl.value))) return; // same zdjęcia
+    }
     const fileData = await fetchVideo(videoUrl.value);
     const targetBytes = targetSizeMB.value * 1024 * 1024;
 
     // KROK 1: jeśli włączony limit rozmiaru, próba "w tle" na krótkiej próbce —
     // dostosowuje Szerokość / FPS / Jakość (w OBIE strony — patrz analyzeAndEstimate),
     // zanim wygenerujemy pełny plik. (Dla wejścia WebP analiza próbki nie jest wspierana.)
-    if (limitSizeEnabled.value && inputExt.value !== 'webp' && !isStillOutput.value) {
+    if (limitSizeEnabled.value && inputExt.value !== 'webp') {
       await analyzeAndEstimate(0, fileData);
     }
 
@@ -2718,7 +2640,7 @@ async function convert() {
     // zmniejszamy parametry; jeśli jest wyraźnie MNIEJSZY niż limit, zwiększamy je, żeby
     // zbliżyć się do zadanego rozmiaru (a nie zostawiać niepotrzebny zapas) — ale zawsze
     // z marginesem bezpieczeństwa, żeby nigdy nie przekroczyć limitu.
-    if (limitSizeEnabled.value && !isStillOutput.value) {
+    if (limitSizeEnabled.value) {
       const MAX_FINAL_ATTEMPTS = 6; // zapas na kroki jakości + skrócenie czasu
       let finalAttempt = 0;
       while (resultBlob.value && finalAttempt < MAX_FINAL_ATTEMPTS) {
@@ -2775,7 +2697,7 @@ const RANDOM_WORDS = [
 
 function buildDownloadName() {
   const url = videoUrl.value.trim();
-  const ext = resultFormat.value;
+  const ext = outputFormat.value;
   let base = '';
 
   if (url.startsWith('http://') || url.startsWith('https://')) {
@@ -2803,6 +2725,8 @@ function downloadResult() {
   link.href = URL.createObjectURL(resultBlob.value);
   link.download = buildDownloadName();
   link.click();
+  const photos = currentMedia.value?.photos;
+  if (photos?.length) setTimeout(() => saveFiles(photos), 400);
 }
 
 // =====================================================================
@@ -3038,15 +2962,30 @@ async function loadBatchUrlItem(item) {
   videoUrl.value = item.source;
   cachedFileData.value = null;
   cachedUrl.value = '';
-  const fileData = await fetchVideo(item.source);
-  const metadata = await readSourceInfo(fileData);
+  const fileData = await loadLink(item.source);
+  item.files = linkMedia.value?.url === item.source.trim() ? linkMedia.value.photos : [];
+  // Pozostałe filmy z tego samego posta trafiają do kolejki zaraz za tą pozycją.
+  const extra = (linkMedia.value?.url === item.source.trim() ? linkMedia.value.videos.slice(1) : [])
+    .filter(u => !batchItems.value.some(i => i.source === u))
+    .map((u, n) => newUrlItem(u, `${item.label} (film ${n + 2})`));
+  if (extra.length) batchItems.value.splice(batchItems.value.findIndex(i => i.id === item.id) + 1, 0, ...extra);
+  if (!fileData) return false; // same zdjęcia — bez konwersji
+  const lower = item.source.trim().toLowerCase();
+  inputExt.value = lower.includes('.webp') ? 'webp' : lower.includes('.gif') ? 'gif' : 'mp4';
+  const metadata = await getVideoMetadata(fileData, inputExt.value);
   originalSize.value = fileData.length;
   originalWidth.value = metadata.width;
   originalHeight.value = metadata.height;
   originalDuration.value = metadata.duration;
-  originalFps.value = metadata.fps;
+  if (inputExt.value === 'webp') {
+    const meta = parseWebPMetadata(fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset + fileData.byteLength));
+    originalFps.value = (meta && meta.duration > 0) ? Math.round((meta.frameCount / meta.duration) * 10) / 10 : (meta ? meta.frameCount : null);
+  } else {
+    originalFps.value = metadata.fps;
+  }
   applyBatchTimeRange(metadata.duration);
   if (useOriginalWidth.value && metadata.width) width.value = metadata.width;
+  return true;
 }
 
 // Ładuje metadane pozycji typu "plik lokalny" (jak handleFileUpload, bez resetConversionState).
@@ -3057,12 +2996,23 @@ async function loadBatchFileItem(item) {
   const fileData = new Uint8Array(arrayBuffer);
   cachedFileData.value = fileData;
   cachedUrl.value = file.name;
-  const metadata = await readSourceInfo(fileData);
+  const isWebP = file.name.toLowerCase().endsWith('.webp') || file.type === 'image/webp';
+  const isGIF  = file.name.toLowerCase().endsWith('.gif')  || file.type === 'image/gif';
+  inputExt.value = isWebP ? 'webp' : isGIF ? 'gif' : 'mp4';
+  let metadata;
+  if (isWebP) {
+    metadata = parseWebPMetadata(fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset + fileData.byteLength));
+    if (!metadata) throw new Error('Nie udało się odczytać metadanych WebP.');
+  } else {
+    metadata = await getVideoMetadata(fileData, inputExt.value);
+  }
   originalSize.value = file.size;
   originalWidth.value = metadata.width;
   originalHeight.value = metadata.height;
   originalDuration.value = metadata.duration;
-  originalFps.value = metadata.fps;
+  originalFps.value = isWebP
+    ? (metadata.duration > 0 ? Math.round((metadata.frameCount / metadata.duration) * 10) / 10 : metadata.frameCount)
+    : metadata.fps;
   applyBatchTimeRange(metadata.duration);
   if (useOriginalWidth.value && metadata.width) width.value = metadata.width;
 }
@@ -3172,15 +3122,18 @@ async function processBatchItem(item) {
   restoreBatchParams(); // każdy plik startuje z ustawień użytkownika, nie z wyniku poprzedniego
   const savedStart = startTime.value, savedEnd = endTime.value;
   try {
+    let needsConversion = true;
     const work = (async () => {
-      if (item.kind === 'url') await loadBatchUrlItem(item);
+      if (item.kind === 'url') needsConversion = await loadBatchUrlItem(item);
       else await loadBatchFileItem(item);
-      await convert();
+      if (needsConversion) await convert();
     })();
     await raceWithHangWatchdog(work, { idleLimitMs: BATCH_IDLE_TIMEOUT_MS, hardCapMs: BATCH_HARD_CAP_MS });
-    if (!resultBlob.value) throw new Error(error.value || 'Nie udało się wygenerować pliku wynikowego.');
-    item.resultBlob = resultBlob.value;
-    item.resultName = buildDownloadName();
+    if (needsConversion) {
+      if (!resultBlob.value) throw new Error(error.value || 'Nie udało się wygenerować pliku wynikowego.');
+      item.resultBlob = resultBlob.value;
+      item.resultName = buildDownloadName();
+    }
     item.status = 'done';
   } catch (e) {
     item.status = 'error';
@@ -3252,15 +3205,14 @@ function retryFailedBatchItems() {
   runBatch();
 }
 
+// Wszystkie pliki pozycji: przekonwertowane wideo i/lub zdjęcia w oryginale.
+function batchItemFiles(item) {
+  const converted = item.resultBlob ? [{ blob: item.resultBlob, name: item.resultName || `output.${outputFormat.value}` }] : [];
+  return [...converted, ...(item.files || [])];
+}
+
 function downloadBatchItem(item) {
-  if (!item.resultBlob) return;
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(item.resultBlob);
-  link.download = item.resultName || `output.${outputFormat.value}`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  saveFiles(batchItemFiles(item));
 }
 
 // Nadaje unikalne nazwy plikom trafiającym do archiwum ZIP (unika nadpisywania,
@@ -3279,9 +3231,8 @@ function uniqueZipName(name, usedNames) {
 async function downloadBatchAsZip(done) {
   const zip = new JSZip();
   const usedNames = new Set();
-  for (const item of done) {
-    const name = uniqueZipName(item.resultName || `output.${outputFormat.value}`, usedNames);
-    zip.file(name, item.resultBlob);
+  for (const file of done.flatMap(batchItemFiles)) {
+    zip.file(uniqueZipName(file.name, usedNames), file.blob);
   }
   const zipBlob = await zip.generateAsync({ type: 'blob' });
   const link = document.createElement('a');
@@ -3294,10 +3245,7 @@ async function downloadBatchAsZip(done) {
 }
 
 async function downloadBatchIndividually(done) {
-  for (let idx = 0; idx < done.length; idx++) {
-    downloadBatchItem(done[idx]);
-    if (idx < done.length - 1) await new Promise(resolve => setTimeout(resolve, 400));
-  }
+  await saveFiles(done.flatMap(batchItemFiles));
 }
 
 // Pobiera wszystkie gotowe pliki na raz — jako jeden ZIP (domyślnie, jedno pobranie,
@@ -3306,7 +3254,7 @@ async function downloadBatchIndividually(done) {
 // "zapętlone" pobieranie przy powtórnych kliknięciach).
 async function downloadAllBatchResults() {
   if (isDownloadingBatch.value) return;
-  const done = batchItems.value.filter(i => i.status === 'done' && i.resultBlob);
+  const done = batchItems.value.filter(i => i.status === 'done' && batchItemFiles(i).length);
   if (!done.length) return;
   isDownloadingBatch.value = true;
   try {
@@ -3323,7 +3271,7 @@ async function downloadAllBatchResults() {
 watch(videoUrl, (newUrl) => {
   if (newUrl.trim() !== cachedUrl.value) {
     cachedFileData.value = null; cachedUrl.value = ''; estimatedSize.value = null;
-    sizeConfidence.value = null; sizeEstimationCorrection.value = { gif: 1.0, webp: 1.0, mp4: 1.0 }; inputExt.value = 'mp4'; isStillInput.value = false;
+    sizeConfidence.value = null; sizeEstimationCorrection.value = { gif: 1.0, webp: 1.0, mp4: 1.0 }; inputExt.value = 'mp4';
     originalSize.value = null; originalWidth.value = null; originalHeight.value = null;
     originalFps.value = null; originalDuration.value = null;
     resultWidth.value = 0; resultHeight.value = 0; resultDuration.value = 0;
@@ -4177,11 +4125,10 @@ watch(useOriginalWidth, async (enabled) => {
   border: 1px solid #e0e0e0;
 }
 .format-label { display: block; font-weight: 600; font-size: 0.9rem; margin-bottom: 0.5rem; color: #213547; }
-.format-options { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; }
-.format-hint { font-size: 0.85rem; opacity: 0.75; margin: -0.5rem 0 1.25rem; }
+.format-options { display: flex; gap: 0.5rem; }
 .format-btn {
-  min-width: 0; display: flex; align-items: center; justify-content: center; gap: 0.3rem;
-  padding: 0.6rem 0.4rem; border: 2px solid #ddd; border-radius: 8px;
+  flex: 1; display: flex; align-items: center; justify-content: center; gap: 0.4rem;
+  padding: 0.6rem 1rem; border: 2px solid #ddd; border-radius: 8px;
   background: white; color: #444; font-weight: 600; font-size: 0.95rem;
   cursor: pointer; transition: all 0.2s; touch-action: manipulation;
 }
@@ -4189,6 +4136,11 @@ watch(useOriginalWidth, async (enabled) => {
 .format-btn.active { border-color: #1da1f2; background: #e3f2fd; color: #0c63e4; }
 .format-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .format-icon { font-size: 1.1rem; }
+
+/* ===== ZDJĘCIA Z LINKU ===== */
+.link-media { margin-bottom: 1.25rem; }
+.link-media-thumbs { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0; }
+.link-media-thumbs img { width: 96px; height: 96px; object-fit: cover; border-radius: 8px; }
 
 /* ===== META ===== */
 .original-meta {
@@ -4489,6 +4441,9 @@ watch(useOriginalWidth, async (enabled) => {
   .meta-grid,
   .result-meta-box .meta-grid {
     grid-template-columns: 1fr;
+  }
+  .format-options {
+    flex-direction: column;
   }
   .unified-preview-wrapper {
     width: 100%;

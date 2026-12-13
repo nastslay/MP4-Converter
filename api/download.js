@@ -49,14 +49,73 @@ async function resolveTikTokShortUrl(inputUrl) {
   }
 }
 
+// ---- ZAWARTOŚĆ POSTA X (zdjęcia i filmy) ----
+// yt-dlp widzi tylko wideo, więc listę mediów bierzemy z publicznego endpointu X używanego
+// do osadzania postów, a gdy ten nie zwróci mediów (np. treści wrażliwe) — z api.fxtwitter.com.
+const originalPhoto = (u) => `${u.split('?')[0]}?name=orig`;
+
+async function mediaFromSyndication(id) {
+  const token = ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, '');
+  const r = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${token}&lang=en`, { headers: { 'User-Agent': BROWSER_UA } });
+  if (!r.ok) return [];
+  const data = await r.json();
+  return (data.mediaDetails || []).map((m) => {
+    if (m.type === 'photo') return { type: 'photo', url: originalPhoto(m.media_url_https) };
+    const best = (m.video_info?.variants || [])
+      .filter((v) => v.content_type === 'video/mp4')
+      .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+    return best ? { type: 'video', url: best.url } : null;
+  }).filter(Boolean);
+}
+
+async function mediaFromFxTwitter(id) {
+  const r = await fetch(`https://api.fxtwitter.com/status/${id}`, { headers: { 'User-Agent': BROWSER_UA } });
+  if (!r.ok) return [];
+  const data = await r.json();
+  return (data.tweet?.media?.all || []).map((m) =>
+    m.type === 'photo' ? { type: 'photo', url: originalPhoto(m.url) } : { type: 'video', url: m.url });
+}
+
+async function getTweetMedia(id) {
+  for (const source of [mediaFromSyndication, mediaFromFxTwitter]) {
+    try {
+      const media = await source(id);
+      if (media.length) return media;
+    } catch (e) {
+      console.error('Nie udało się odczytać mediów posta:', e.message);
+    }
+  }
+  return [];
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
-  const { url, raw } = req.query;
+  const { url, raw, info, photo } = req.query;
   if (!url) return res.status(400).json({ error: 'Brak parametru url' });
+
+  if (info === 'true') {
+    const id = url.match(/(?:twitter|x)\.com\/\w+\/status\/(\d+)/)?.[1];
+    const media = id ? await getTweetMedia(id) : [];
+    if (!media.length) return res.status(404).json({ error: 'Nie znaleziono mediów w tym poście' });
+    return res.status(200).json({ media });
+  }
+
+  // Zapasowe pobieranie zdjęcia, gdy przeglądarka nie może zrobić tego sama. Tylko z serwera zdjęć X.
+  if (photo === 'true') {
+    if (!url.startsWith('https://pbs.twimg.com/')) return res.status(400).json({ error: 'Niedozwolony adres zdjęcia' });
+    try {
+      const r = await fetch(url, { headers: { 'User-Agent': BROWSER_UA } });
+      if (!r.ok) return res.status(502).json({ error: `Błąd pobierania zdjęcia: ${r.status}` });
+      res.setHeader('Content-Type', r.headers.get('content-type') || 'image/jpeg');
+      return res.send(Buffer.from(await r.arrayBuffer()));
+    } catch (e) {
+      return res.status(502).json({ error: 'Nie udało się pobrać zdjęcia' });
+    }
+  }
 
   try {
     // Jeśli to krótki link TikToka (vm./vt.tiktok.com), rozwiązujemy go na pełny adres

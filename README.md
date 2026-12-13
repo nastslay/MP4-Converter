@@ -5,11 +5,11 @@ A client-side video converter built with Vue 3, Vite, and FFmpeg.wasm. Converts 
 ## Features
 
 - 🔗 Fetch video from X.com / Twitter links or direct MP4 URLs
-- 📁 Upload local video, GIF, WebP or image files (JPG, PNG, BMP, TIFF, AVIF)
+- 🖼️ Photos in X posts or direct image links are downloaded as originals (no conversion), alongside any converted video
+- 📁 Upload local MP4 or animated WebP files
 - ✂️ Crop, trim, resize, and adjust FPS
 - 🎨 Quality control with live size estimation
-- 📤 Export as animated **WebP**, **GIF** or **MP4**
-- 📷 Export still images as **JPG**, **JPEG**, **PNG**, **BMP** or **TIFF** (from a photo or a video frame), single or batch
+- 📤 Export as animated **WebP** or **GIF**
 - 🚀 Runs entirely in the browser (FFmpeg.wasm)
 
 ## Tech Stack
