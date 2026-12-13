@@ -51,14 +51,20 @@ async function resolveTikTokShortUrl(inputUrl) {
 
 // ---- ZAWARTOŚĆ POSTA X (zdjęcia i filmy) ----
 // yt-dlp widzi tylko wideo, więc listę mediów bierzemy z publicznego endpointu X używanego
-// do osadzania postów, a gdy ten nie zwróci mediów (np. treści wrażliwe) — z api.fxtwitter.com.
+// do osadzania postów, a gdy ten nie zwróci mediów (np. treści wrażliwe) — z api.fxtwitter.com
+// lub api.vxtwitter.com. Serwisy zewnętrzne proszą o własny User-Agent zamiast udawania przeglądarki.
+const API_UA = 'MP4-Converter/1.0 (+https://github.com/nastslay/MP4-Converter)';
+
+async function getJson(url, userAgent) {
+  const r = await fetch(url, { headers: { 'User-Agent': userAgent }, signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
 const originalPhoto = (u) => `${u.split('?')[0]}?name=orig`;
 
 async function mediaFromSyndication(id) {
   const token = ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, '');
-  const r = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${token}&lang=en`, { headers: { 'User-Agent': BROWSER_UA } });
-  if (!r.ok) return [];
-  const data = await r.json();
+  const data = await getJson(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${token}&lang=en`, BROWSER_UA);
   return (data.mediaDetails || []).map((m) => {
     if (m.type === 'photo') return { type: 'photo', url: originalPhoto(m.media_url_https) };
     const best = (m.video_info?.variants || [])
@@ -69,23 +75,32 @@ async function mediaFromSyndication(id) {
 }
 
 async function mediaFromFxTwitter(id) {
-  const r = await fetch(`https://api.fxtwitter.com/status/${id}`, { headers: { 'User-Agent': BROWSER_UA } });
-  if (!r.ok) return [];
-  const data = await r.json();
+  const data = await getJson(`https://api.fxtwitter.com/status/${id}`, API_UA);
   return (data.tweet?.media?.all || []).map((m) =>
     m.type === 'photo' ? { type: 'photo', url: originalPhoto(m.url) } : { type: 'video', url: m.url });
 }
 
+async function mediaFromVxTwitter(id) {
+  const data = await getJson(`https://api.vxtwitter.com/Twitter/status/${id}`, API_UA);
+  return (data.media_extended || []).map((m) =>
+    m.type === 'image' ? { type: 'photo', url: originalPhoto(m.url) } : { type: 'video', url: m.url });
+}
+
+// Zwraca media oraz powody niepowodzenia poszczególnych źródeł (do komunikatu dla użytkownika).
 async function getTweetMedia(id) {
-  for (const source of [mediaFromSyndication, mediaFromFxTwitter]) {
+  const failures = [];
+  const sources = { X: mediaFromSyndication, FxTwitter: mediaFromFxTwitter, VxTwitter: mediaFromVxTwitter };
+  for (const [name, source] of Object.entries(sources)) {
     try {
       const media = await source(id);
-      if (media.length) return media;
+      if (media.length) return { media, failures };
+      failures.push(`${name}: brak mediów`);
     } catch (e) {
-      console.error('Nie udało się odczytać mediów posta:', e.message);
+      failures.push(`${name}: ${e.message}`);
     }
   }
-  return [];
+  console.error(`Nie udało się odczytać mediów posta ${id}:`, failures.join('; '));
+  return { media: [], failures };
 }
 
 export default async function handler(req, res) {
@@ -99,8 +114,8 @@ export default async function handler(req, res) {
 
   if (info === 'true') {
     const id = url.match(/(?:twitter|x)\.com\/\w+\/status\/(\d+)/)?.[1];
-    const media = id ? await getTweetMedia(id) : [];
-    if (!media.length) return res.status(404).json({ error: 'Nie znaleziono mediów w tym poście' });
+    const { media, failures } = id ? await getTweetMedia(id) : { media: [], failures: ['nierozpoznany link'] };
+    if (!media.length) return res.status(404).json({ error: 'Nie znaleziono mediów w tym poście', details: failures.join('; ') });
     return res.status(200).json({ media });
   }
 

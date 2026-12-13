@@ -802,7 +802,7 @@ const fps        = ref(DEFAULT_FPS);
 const width      = ref(DEFAULT_WIDTH);
 const quality    = ref(DEFAULT_QUALITY);
 const useOriginalWidth = ref(false);
-const outputFormat = ref('webp');
+const outputFormat = ref('gif');
 const limitSizeEnabled = ref(false);
 const _savedSize = parseFloat(localStorage.getItem('targetSizeMB') ?? '');
 const targetSizeMB = ref(isNaN(_savedSize) ? 10 : _savedSize);
@@ -2101,14 +2101,20 @@ async function downloadPhoto(url, index) {
   return { blob, name: `temp_file${base}_${index + 1}.${ext}`, preview: URL.createObjectURL(blob) };
 }
 
+// Dlaczego ostatnio nie udało się odczytać listy mediów (pokazywane, gdy zawiedzie też pobieranie wideo).
+let linkInfoError = '';
+
 // Sprawdza, co kryje się w linku. null = zwykły link do wideo (dotychczasowa obsługa).
 async function inspectLink(url) {
   let items = null;
+  linkInfoError = '';
   if (isDirectPhotoUrl(url)) {
     items = [{ type: 'photo', url }];
   } else if (extractTweetId(url)) {
     const res = await fetch(`/api/download?url=${encodeURIComponent(url)}&info=true`).catch(() => null);
-    if (res?.ok) items = (await res.json().catch(() => null))?.media || null;
+    const data = await res?.json().catch(() => null);
+    if (res?.ok) items = data?.media || null;
+    else linkInfoError = data?.details || `HTTP ${res?.status ?? 'brak połączenia'}`;
   }
   if (!items?.length) return null;
   const photos = await Promise.all(items.filter(i => i.type === 'photo').map((i, n) => downloadPhoto(i.url, n)));
@@ -2124,7 +2130,13 @@ async function loadLink(url) {
   const media = await inspectLink(trimmed);
   linkMedia.value = media;
   if (media && !media.videos.length) return null;
-  const fileData = await fetchVideo(media ? media.videos[0] : trimmed);
+  let fileData;
+  try {
+    fileData = await fetchVideo(media ? media.videos[0] : trimmed);
+  } catch (e) {
+    if (media || !linkInfoError) throw e;
+    throw new Error(`${e.message}. Nie udało się też odczytać zdjęć z posta (${linkInfoError}).`);
+  }
   cachedUrl.value = trimmed;
   return fileData;
 }
